@@ -1,0 +1,45 @@
+{
+  "name": "agora-fish-audio-go",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.23.0",
+  "workspaces": [
+    "client"
+  ],
+  "scripts": {
+    "dev": "pnpm run dev:check && concurrently -n backend,frontend -c blue,green \"pnpm run dev:backend\" \"pnpm run dev:frontend\"",
+    "dev:check": "pnpm run setup:env && pnpm run setup:deps",
+    "dev:backend": "cd server && go run .",
+    "dev:frontend": "cd client && AGENT_BACKEND_URL=http://localhost:8000 pnpm dev",
+    "backend": "cd server && go run .",
+    "frontend": "cd client && AGENT_BACKEND_URL=http://localhost:8000 pnpm dev",
+    "setup": "pnpm run setup:env && pnpm run setup:backend && pnpm run setup:frontend && pnpm run setup:done",
+    "setup:env": "bash scripts/setup-server-env.sh prepare",
+    "setup:deps": "test -d node_modules || (echo 'Installing workspace dependencies...' && pnpm install)",
+    "setup:backend": "cd server && go mod tidy",
+    "setup:frontend": "pnpm install",
+    "setup:done": "bash scripts/setup-server-env.sh next-steps 'make doctor-local' 'make dev'",
+    "doctor": "bash -c 'set -e; echo \"Checking shared repo prerequisites...\"; command -v pnpm >/dev/null && echo \"- pnpm available\" || { echo \"- pnpm not found\"; exit 1; }; test -d node_modules && echo \"- workspace dependencies installed\" || { echo \"- root node_modules missing; run pnpm install\"; exit 1; }'",
+    "doctor:local": "bash -c 'set -e; pnpm run doctor; command -v go >/dev/null && echo \"- go available\" || { echo \"- go not found\"; exit 1; }; GO_VERSION=\"$(go env GOVERSION | sed \"s/^go//\")\"; case \"$GO_VERSION\" in 1.23*|1.24*|1.25*|1.26*|2.*) echo \"- go version $GO_VERSION\" ;; *) echo \"- go 1.23 or newer is required; found $GO_VERSION\"; exit 1 ;; esac; bash scripts/setup-server-env.sh prepare; bash scripts/setup-server-env.sh check'",
+    "fmt": "cd server && gofmt -w *.go cmd/fake-server/*.go",
+    "build": "pnpm run build:backend && pnpm run build:web",
+    "build:backend": "mkdir -p server/bin && cd server && go build -o $(pwd)/bin/agora-fish-audio-go .",
+    "build:web": "cd client && pnpm build",
+    "test": "pnpm run test:backend",
+    "test:backend": "cd server && go test ./...",
+    "verify": "pnpm run verify:web",
+    "verify:local": "pnpm run doctor:local && pnpm run verify:backend && pnpm run verify:local:go && pnpm run verify:web:proxy && pnpm run verify:web:build",
+    "verify:local:go": "cd client && pnpm node --import tsx scripts/verify-local-go.ts",
+    "verify:backend": "cd server && go test ./...",
+    "verify:web": "pnpm run doctor && pnpm run verify:web:api && pnpm run verify:web:build",
+    "verify:web:api": "cd client && pnpm node --import tsx scripts/verify-api-contracts.ts",
+    "verify:web:proxy": "cd client && pnpm node --import tsx scripts/verify-local-proxy.ts",
+    "verify:web:build": "cd client && pnpm build",
+    "clean": "pnpm run clean:backend && pnpm run clean:frontend",
+    "clean:backend": "rm -rf server/bin",
+    "clean:frontend": "rm -rf node_modules client/node_modules client/.next client/dist"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}

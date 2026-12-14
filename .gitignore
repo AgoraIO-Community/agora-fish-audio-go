@@ -1,0 +1,48 @@
+# Shared repo-level artifacts
+.task/
+node_modules/
+
+# Local secrets, backups and tool state (never commit)
+.env
+.env.local
+.env.*
+!.env.example
+!.env.local.example
+.agora/
+.claude/
+*.bak*
+
+# Build outputs
+bin/
+.next/
+out/
+dist/
+build/
+*.test
+*.out
+.coverprofile
+next-env.d.ts
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Python / misc
+.pytest_cache/
+__pycache__/
+venv/
+.venv/
