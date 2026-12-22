@@ -27,7 +27,7 @@ type fakeStopClient struct {
 	stopErr     error
 }
 
-func (c *fakeStopClient) StopAgent(_ context.Context, agentID string) error {
+func (c *fakeStopClient) Stop(_ context.Context, agentID string) error {
 	c.stopCalls++
 	c.lastAgentID = agentID
 	return c.stopErr

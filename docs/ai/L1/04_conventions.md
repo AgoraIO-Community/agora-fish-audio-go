@@ -27,7 +27,7 @@ There is **no ESLint config file** in the client — Biome is the only TS/JS lin
 - `ValueError`-like cases use `errors.New(...)` with messages that pass `isValidationError`; these become `400`. Anything else becomes `500`.
 - Logging uses the standard library `log` package; no structured logger is wired.
 - JSON: response envelope is always `gin.H{"code": 0, "msg": "success", "data": ...}` (the `data` field is omitted for endpoints that have no payload).
-- Pointers `intPtr`, `float64Ptr` exist as small helpers; do not introduce a generic package for one-line wrappers.
+- Optional SDK fields take pointers; `start` uses local variables (`idleTimeout`, `maxDuration`) and passes their addresses. Do not introduce a generic package for one-line wrappers.
 
 ## JSON Contract Style
 
@@ -57,7 +57,7 @@ When adding a new field, mirror its name in both `server/main.go` (or `agent.go`
 
 ## Testing
 
-- Go: `server/main_test.go` covers `parseOptionalInt`, `isValidationError`, `newAgentService` env requirement, `generateConfig`, `start`/`stop` validation, and `newRouter` validation routes. Add new helpers' tests alongside.
+- Go: `server/main_test.go` covers `parseOptionalInt`, `isValidationError`, `newAgentService` env requirement, `generateConfig`, `start`/`stop` validation, and `newRouter` validation routes. `server/agent_test.go` runs the real SDK against a local Platform API stub (`httptest` server via `AGORA_AGENTS_V3_BASE_URL`) and asserts the exact v3 request: ephemeral path, `agora-feature: fish-audio`, pipeline / `mllm` / credential / params, `turn_detection` (`server_vad` default, `agora_vad`, invalid value fails at startup), lifecycle, transport, no v2 fields, and the `:stop` calls (handle, by ID, already stopped), plus `sessionAlreadyStopped` and the 64-byte / 2147483647 limits. Add new helpers' tests alongside.
 - Client: no Vitest harness. The three `client/scripts/*.ts` files are the regression suite — extend them when contracts change.
 
 ## File Naming
@@ -69,7 +69,7 @@ When adding a new field, mirror its name in both `server/main.go` (or `agent.go`
 
 ## Module Discipline
 
-- `server/agent.go` is the only place that imports `github.com/AgoraIO/agora-agents-go/v2`.
+- `server/agent.go` is the only non-test file that imports `github.com/AgoraIO/agora-agents-go/v3` (root package, `agentkit`, `agentkit/vendors`, `core`).
 - `client/src/services/api.ts` is the only place that hard-codes `/api/...` paths (apart from `next.config.ts`).
 - `client/scripts/` must remain dependency-free of `client/src/` — they run before `pnpm build` and stand alone.
 

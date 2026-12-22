@@ -21,15 +21,15 @@
 
 ## Voice Session Lifecycle
 
-1. `LandingPage` calls `getConfig()` → `GET /api/get_config` → Gin returns `data: { app_id, token, uid, channel_name, agent_uid }`.
+1. `LandingPage` calls `getConfig()` → `GET /api/get_config` → Gin returns `data: { app_id, token, uid, channel_name, agent_uid }`. The token is a client token (RTC + RTM only).
 2. In parallel:
-   - `startAgent(channel_name, Number(agent_uid), Number(uid))` → `POST /api/startAgent` → Gin starts the managed agent.
+   - `startAgent(channel_name, Number(agent_uid), Number(uid))` → `POST /api/startAgent` → Gin starts an ephemeral agent session; `agent_id` in the response is the v3 session ID.
    - `new AgoraRTM.RTM(appId, uid).login({ token })` → `subscribe(channel_name)`.
 3. `ConversationComponent` mounts inside a dynamic `AgoraRTCProvider` (client held in `useRef` for StrictMode safety) and:
    - `useJoin` joins the RTC channel.
    - `AgoraVoiceAI.init({ rtcEngine, rtmEngine: rtmClient })` wires transcripts, state, metrics.
    - `subscribeMessage(channel_name)` opens the toolkit's RTM channel for events.
-4. End: `stopAgent(agentId)` → `POST /api/stopAgent` → Gin stops the agent. `rtmClient.logout()` follows.
+4. End: `stopAgent(agentId)` → `POST /api/stopAgent` → Gin stops the session. `rtmClient.logout()` follows.
 5. Renewal: on RTC `token-privilege-will-expire`, the client fetches `getConfig()` twice (once for RTC `client.uid`, once for the stored `agoraData.uid`) and renews RTC + RTM separately.
 
 ## How `/api/*` Reaches Gin
@@ -63,20 +63,20 @@ If `AGENT_BACKEND_URL` is unset/empty, **no rewrites register** — the client c
 
 `server/agent.go`:
 
-- `agentService` holds the `agentkit.AgoraClient` built with `option.AreaUS` plus app ID / app certificate credentials.
-- `generateConfig(channel, uid)` treats missing, zero, and negative UIDs as "generate a usable UID", then calls `agentkit.GenerateConvoAIToken` with `ExpiresInHours(1)`.
-- `start(...)` constructs `agentkit.NewAgent(...)` with `WithMllm(vendors.NewFishAudioRealtime(...))`, server-side RTM/error parameters, then `agent.CreateSession(...)` + `session.Start(ctx)`.
-- `stop(agentId)` ends the session via the SDK; the fallback `previewStopper` calls `Agents.Stop` with `PreviewRequestOptions(PreviewFeatureFishAudio)`.
+- `agentService` holds the `agentkit.AgoraClient` built from app ID / app certificate credentials. No `Area` is set, so the SDK uses the global host `https://agents.api.agora.io`.
+- `generateConfig(channel, uid)` treats missing, zero, and negative UIDs as "generate a usable UID", rejects channels over 64 bytes and UIDs over 2147483647, then calls `agentkit.GenerateClientToken` (RTC + RTM only) with `ExpiresInHours(1)`.
+- `agent()` constructs `agentkit.NewAgent(...)` with `WithInstructions(adaPrompt)`, `WithGreeting(...)`, `WithRealtimeTurnDetection(...)` and `WithMllm(vendors.NewFishAudioRealtime(...))`. `start(...)` validates the request, then calls `s.agent().CreateSession(...)` + `session.Start(ctx)`, which posts an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`) with `agora-feature: fish-audio`.
+- `stop(agentId)` ends the session via the in-memory handle; the fallback `v3SessionStopper` calls `client.Sessions.Stop` by session ID (`POST /v1/projects/{appid}/sessions/{id}:stop`). `sessionAlreadyStopped` treats `404` and `409` `TaskNotRunning` / `TaskConflict` as success.
 
 ## Agent Defaults (server/agent.go)
 
 | Stage | Vendor           | Config highlights |
 | ----- | ---------------- | ----------------- |
-| MLLM  | `FishAudioRealtime` (sends `vendor: openai`) | SDK defaults: `URL: wss://api.fish.audio/v1/realtime`, `Model: realtime-1-mini`, caller transcripts on by default (SDK sends empty `input_audio_transcription: {}`; Fish uses its own model; one transcript per completed turn); set by the demo: `Voice: $FISH_AUDIO_VOICE_ID`, system message (Ada prompt), greeting |
+| MLLM  | `FishAudioRealtime` (sends `vendor: openai`) | SDK defaults: `URL: wss://api.fish.audio/v1/realtime`, `Model: realtime-1-mini`, caller transcripts on by default (SDK sends empty `input_audio_transcription: {}`; Fish uses its own model; one transcript per completed turn); set by the demo: `APIKey: $FISH_AUDIO_API_KEY` (sent as `credential: {mode: byok}`), `Voice: $FISH_AUDIO_VOICE_ID` |
 
-No STT, LLM, or TTS config is set, and `mllm.turn_detection` defaults to `{"mode":"server_vad"}` (`FISH_TURN_DETECTION=agora` switches to `agora_vad`); the MLLM handles speech-to-speech. The SDK routes the session to the preview endpoint (`agora-feature: fish-audio`).
+The Ada prompt and the greeting are set on the agent (`agentkit.WithInstructions`, `agentkit.WithGreeting`), not on the MLLM vendor. The pipeline is `pipeline.mode: realtime` with a single `mllm` block: no STT, LLM, or TTS config is set, and `pipeline.turn_detection` defaults to `{"type":"server_vad"}` (`FISH_TURN_DETECTION=agora` switches to `agora_vad`) via `agentkit.WithRealtimeTurnDetection`. Fish Audio Realtime is an Early Access provider: the SDK runs it as an ephemeral session and adds `agora-feature: fish-audio` to the start request.
 
-Agent parameters: `DataChannel: "rtm"`, `EnableErrorMessage: true`, `EnableMetrics: true`. Advanced features: `EnableRtm: true`. Session options: `IdleTimeout: 30`, `ExpiresIn: ExpiresInHours(1)`, `EnableStringUID: false`.
+Session options: `IdleTimeout: 30` (`lifecycle.idle_timeout_ms: 30000`), `MaxDuration: 3600` seconds (`lifecycle.max_duration_ms: 3600000`), `AudioScenario: "chorus"` (`transport.audio_scenario`). Transport: `{type: rtc, channel, uid (agent UID), subscribe_uids [user UID], token}`.
 
 ## Why This Shape
 

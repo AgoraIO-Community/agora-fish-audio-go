@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -13,11 +14,10 @@ import (
 	"sync"
 	"time"
 
-	Agora "github.com/AgoraIO/agora-agents-go/v2"
-	"github.com/AgoraIO/agora-agents-go/v2/agentkit"
-	"github.com/AgoraIO/agora-agents-go/v2/agentkit/vendors"
-	"github.com/AgoraIO/agora-agents-go/v2/core"
-	"github.com/AgoraIO/agora-agents-go/v2/option"
+	Agora "github.com/AgoraIO/agora-agents-go/v3"
+	"github.com/AgoraIO/agora-agents-go/v3/agentkit"
+	"github.com/AgoraIO/agora-agents-go/v3/agentkit/vendors"
+	"github.com/AgoraIO/agora-agents-go/v3/core"
 )
 
 const (
@@ -34,6 +34,21 @@ Style: this is a voice conversation. Keep most replies to one to three sentences
 	defaultGreeting = "Hi there! I'm Ada, your virtual assistant from Agora. How can I help?"
 )
 
+// Limits of the v3 API for RTC sessions.
+const (
+	maxChannelBytes = 64
+	maxRTCUID       = 2147483647
+)
+
+// Messages for values over the limits. main.go returns them with status 400.
+const (
+	errChannelTooLong     = "channel must be at most 64 bytes"
+	errUIDTooLarge        = "uid must be at most 2147483647"
+	errChannelNameTooLong = "channel_name must be at most 64 bytes"
+	errAgentUIDTooLarge   = "agent_uid must be at most 2147483647"
+	errUserUIDTooLarge    = "user_uid must be at most 2147483647"
+)
+
 type agentService struct {
 	appID       string
 	certificate string
@@ -42,7 +57,7 @@ type agentService struct {
 	fishVoiceID string
 	// turnDetection defaults to server_vad (Fish's own turn detection); set
 	// FISH_TURN_DETECTION=agora for Agora VAD.
-	turnDetection *Agora.MllmTurnDetection
+	turnDetection *agentkit.RealtimeTurnDetection
 	sessionClient *agentkit.AgoraClient
 	stopClient    agentStopper
 
@@ -50,12 +65,50 @@ type agentService struct {
 	sessions map[string]sessionStopper
 }
 
+// agentStopper stops a session by ID when this process no longer holds its handle.
 type agentStopper interface {
-	StopAgent(ctx context.Context, agentID string) error
+	Stop(ctx context.Context, sessionID string) error
 }
 
 type sessionStopper interface {
 	Stop(ctx context.Context) error
+}
+
+// v3SessionStopper stops sessions through the Platform session API
+// (POST /v1/projects/{appid}/sessions/{id}:stop). Early access sessions need no
+// agora-feature header after start, so this is the same call as for any session.
+type v3SessionStopper struct {
+	client *agentkit.AgoraClient
+}
+
+func (s v3SessionStopper) Stop(ctx context.Context, sessionID string) error {
+	_, err := s.client.Sessions.Stop(ctx, sessionID)
+	if sessionAlreadyStopped(err) {
+		return nil
+	}
+	return err
+}
+
+// sessionAlreadyStopped reports 404 TaskNotFound, or 409 TaskNotRunning / TaskConflict:
+// the session is gone or already stopping, so a stop request has nothing left to do.
+func sessionAlreadyStopped(err error) bool {
+	var apiErr *core.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.StatusCode == http.StatusNotFound {
+		return true
+	}
+	if apiErr.StatusCode != http.StatusConflict || apiErr.Unwrap() == nil {
+		return false
+	}
+	var payload struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal([]byte(apiErr.Unwrap().Error()), &payload) != nil {
+		return false
+	}
+	return payload.Reason == "TaskNotRunning" || payload.Reason == "TaskConflict"
 }
 
 type configData struct {
@@ -89,8 +142,8 @@ func newAgentService() (*agentService, error) {
 		return nil, err
 	}
 
+	// Area is optional. The default uses the global host, https://agents.api.agora.io.
 	agoraClient := agentkit.NewAgoraClient(agentkit.AgoraClientOptions{
-		Area:           option.AreaUS,
 		AppID:          appID,
 		AppCertificate: certificate,
 	})
@@ -103,12 +156,15 @@ func newAgentService() (*agentService, error) {
 		fishVoiceID:   fishVoiceID,
 		turnDetection: turnDetection,
 		sessionClient: agoraClient,
-		stopClient:    previewStopper{client: agoraClient},
+		stopClient:    v3SessionStopper{client: agoraClient},
 		sessions:      make(map[string]sessionStopper),
 	}, nil
 }
 
 func (s *agentService) generateConfig(channel string, uid int) (*configData, error) {
+	if uid > maxRTCUID {
+		return nil, errors.New(errUIDTooLarge)
+	}
 	userUID := uid
 	if userUID <= 0 {
 		userUID = randomInt(1000, 9999999)
@@ -118,6 +174,9 @@ func (s *agentService) generateConfig(channel string, uid int) (*configData, err
 	if channelName == "" {
 		channelName = generateChannelName()
 	}
+	if len(channelName) > maxChannelBytes {
+		return nil, errors.New(errChannelTooLong)
+	}
 
 	agentUID := randomInt(10000000, 99999999)
 	expiry, err := agentkit.ExpiresInHours(1)
@@ -125,11 +184,13 @@ func (s *agentService) generateConfig(channel string, uid int) (*configData, err
 		return nil, fmt.Errorf("resolve token expiry: %w", err)
 	}
 
-	token, err := agentkit.GenerateConvoAIToken(agentkit.GenerateConvoAITokenOptions{
+	// RTC + RTM only: the client joins the channel and reads agent events over RTM,
+	// but this token cannot call the Conversational AI REST API.
+	token, err := agentkit.GenerateClientToken(agentkit.GenerateClientTokenOptions{
 		AppID:          s.appID,
 		AppCertificate: s.certificate,
 		ChannelName:    channelName,
-		UID:            userUID,
+		UID:            strconv.Itoa(userUID),
 		TokenExpire:    expiry,
 	})
 	if err != nil {
@@ -145,6 +206,24 @@ func (s *agentService) generateConfig(channel string, uid int) (*configData, err
 	}, nil
 }
 
+// agent builds the Fish Realtime-1 Mini speech-to-speech agent. There are no
+// separate STT, LLM or TTS stages: the prompt and greeting live on the agent.
+func (s *agentService) agent() *agentkit.Agent {
+	// FishAudioRealtime fills in the Fish URL, model and input transcription,
+	// and sends `vendor: openai` under the hood. Fish Realtime is an early
+	// access provider: the SDK runs it as an ephemeral session and adds the
+	// `agora-feature: fish-audio` header to the start request.
+	return agentkit.NewAgent(
+		s.sessionClient,
+		agentkit.WithInstructions(adaPrompt),
+		agentkit.WithGreeting(s.greeting),
+		agentkit.WithRealtimeTurnDetection(s.turnDetection),
+	).WithMllm(vendors.NewFishAudioRealtime(vendors.FishAudioRealtimeOptions{
+		APIKey: s.fishAPIKey,
+		Voice:  s.fishVoiceID,
+	}))
+}
+
 func (s *agentService) start(channelName string, agentUID, userUID int) (*startAgentResult, error) {
 	channelName = strings.TrimSpace(channelName)
 	if channelName == "" {
@@ -156,57 +235,34 @@ func (s *agentService) start(channelName string, agentUID, userUID int) (*startA
 	if userUID <= 0 {
 		return nil, errors.New("user_uid is required and cannot be empty")
 	}
-
-	expiresIn, err := agentkit.ExpiresInHours(1)
-	if err != nil {
-		return nil, fmt.Errorf("resolve session expiry: %w", err)
+	if len(channelName) > maxChannelBytes {
+		return nil, errors.New(errChannelNameTooLong)
+	}
+	if agentUID > maxRTCUID {
+		return nil, errors.New(errAgentUIDTooLarge)
+	}
+	if userUID > maxRTCUID {
+		return nil, errors.New(errUserUIDTooLarge)
 	}
 
-	enableRTM := true
-	enableErrorMessage := true
-	enableMetrics := true
-	dataChannel := agentkit.ParametersDataChannel("rtm")
-	enableStringUID := false
 	idleTimeout := 30
-
-	// Fish Realtime-1 Mini is a speech-to-speech MLLM. FishAudioRealtime fills in
-	// the Fish URL, model and input transcription, and sends `vendor: openai`
-	// under the hood. The SDK routes the session to the Conversational AI
-	// preview endpoint (agora-feature: fish-audio) for that URL and model.
-	agent := agentkit.NewAgent(
-		s.sessionClient,
-		// RTM delivers transcripts, agent state, metrics and errors to the browser.
-		agentkit.WithAdvancedFeatures(&agentkit.AdvancedFeatures{
-			EnableRtm: &enableRTM,
-		}),
-		agentkit.WithParameters(&agentkit.SessionParams{
-			DataChannel:        &dataChannel,
-			EnableErrorMessage: &enableErrorMessage,
-			EnableMetrics:      &enableMetrics,
-		}),
-	).WithMllm(vendors.NewFishAudioRealtime(vendors.FishAudioRealtimeOptions{
-		APIKey:          s.fishAPIKey,
-		Voice:           s.fishVoiceID,
-		GreetingMessage: s.greeting,
-		Messages: []map[string]interface{}{
-			{"role": "system", "content": adaPrompt},
-		},
-		TurnDetection: s.turnDetection,
-	}))
+	maxDuration := 3600 // hard stop after one hour (seconds)
 	log.Printf("turn_detection: %s", describeTurnDetection(s.turnDetection))
 
-	session := agent.CreateSession(agentkit.CreateSessionOptions{
-		Channel:         channelName,
-		AgentUID:        strconv.Itoa(agentUID),
-		RemoteUIDs:      []string{strconv.Itoa(userUID)},
-		EnableStringUID: &enableStringUID,
-		IdleTimeout:     &idleTimeout,
-		ExpiresIn:       expiresIn,
+	// An ephemeral session runs this configuration once without saving it.
+	session := s.agent().CreateSession(agentkit.CreateSessionOptions{
+		Channel:       channelName,
+		AgentUID:      strconv.Itoa(agentUID),
+		RemoteUIDs:    []string{strconv.Itoa(userUID)},
+		IdleTimeout:   &idleTimeout,
+		MaxDuration:   &maxDuration,
+		AudioScenario: "chorus", // web client → ultra-low-latency chorus profile
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	// Start returns the session ID, which /stopAgent needs.
 	agentID, err := session.Start(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("start agent: %w", err)
@@ -240,76 +296,49 @@ func (s *agentService) stop(agentID string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		if err := session.Stop(ctx); err == nil {
+		err := session.Stop(ctx)
+		if err == nil || sessionAlreadyStopped(err) {
 			return nil
 		}
+		log.Printf("stop agent %s: session handle failed, retrying by session ID: %v", agentID, err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	if err := s.stopClient.StopAgent(ctx, agentID); err != nil {
+	// Stop by session ID, for example after a restart dropped the in-memory handle.
+	if err := s.stopClient.Stop(ctx, agentID); err != nil {
 		return fmt.Errorf("stop agent: %w", err)
 	}
 
 	return nil
 }
 
-// previewStopper stops an agent by ID through the Fish Audio preview route.
-// AgoraClient.StopAgent always targets the production endpoint, which does not
-// know about preview agents, so the fallback path (for example after a server
-// restart drops the in-memory session) must carry the preview request options.
-type previewStopper struct {
-	client *agentkit.AgoraClient
-}
-
-func (p previewStopper) StopAgent(ctx context.Context, agentID string) error {
-	token, err := agentkit.GenerateConvoAIToken(agentkit.GenerateConvoAITokenOptions{
-		AppID:          p.client.AppID(),
-		AppCertificate: p.client.AppCertificate(),
-		ChannelName:    "stop",
-		UID:            0,
-	})
-	if err != nil {
-		return fmt.Errorf("generate stop token: %w", err)
-	}
-	opts := append([]option.RequestOption{option.WithToken(token)},
-		p.client.PreviewRequestOptions(agentkit.PreviewFeatureFishAudio)...)
-	err = p.client.Agents.Stop(ctx, &Agora.StopAgentsRequest{Appid: p.client.AppID(), AgentID: agentID}, opts...)
-	var apiErr *core.APIError
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-		return nil // already stopped
-	}
-	return err
-}
-
-// turnDetectionFromEnv maps FISH_TURN_DETECTION to mllm.turn_detection.
+// turnDetectionFromEnv maps FISH_TURN_DETECTION to pipeline.turn_detection.
 //
-//	""         -> {mode: server_vad} (default; Fish's own turn detection)
-//	server_vad -> {mode: server_vad}
-//	agora      -> {mode: agora_vad}
+//	""         -> {type: server_vad} (default; Fish's own turn detection)
+//	server_vad -> {type: server_vad}
+//	agora      -> {type: agora_vad}
 //
-// Fish Realtime documents no server_vad_config parameters that apply (it always
-// uses its own semantic turn detection and ignores threshold,
-// silence_duration_ms and prefix_padding_ms), so no server_vad_config is sent.
-func turnDetectionFromEnv(raw string) (*Agora.MllmTurnDetection, error) {
-	var mode Agora.MllmTurnDetectionMode
+// Fish Realtime documents no server_vad parameters that apply (it always uses
+// its own semantic turn detection and ignores threshold, silence_duration_ms
+// and prefix_padding_ms), so no other turn detection settings are sent.
+func turnDetectionFromEnv(raw string) (*agentkit.RealtimeTurnDetection, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "server_vad":
-		mode = Agora.MllmTurnDetectionModeServerVad
+		return &agentkit.RealtimeTurnDetection{Type: string(Agora.MllmTurnDetectionModeServerVad)}, nil
 	case "agora":
-		mode = Agora.MllmTurnDetectionModeAgoraVad
+		return &agentkit.RealtimeTurnDetection{Type: string(Agora.MllmTurnDetectionModeAgoraVad)}, nil
 	default:
 		return nil, fmt.Errorf("invalid FISH_TURN_DETECTION %q: must be \"agora\" or \"server_vad\" (or unset)", strings.TrimSpace(raw))
 	}
-	return &Agora.MllmTurnDetection{Mode: &mode}, nil
 }
 
-func describeTurnDetection(td *Agora.MllmTurnDetection) string {
-	if td == nil || td.Mode == nil {
+func describeTurnDetection(td *agentkit.RealtimeTurnDetection) string {
+	if td == nil || td.Type == "" {
 		return "none (not sent)"
 	}
-	return fmt.Sprintf("%s {}", string(*td.Mode))
+	return td.Type + " {}"
 }
 
 func generateChannelName() string {
@@ -330,12 +359,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func intPtr(value int) *int {
-	return &value
-}
-
-func float64Ptr(value float64) *float64 {
-	return &value
 }

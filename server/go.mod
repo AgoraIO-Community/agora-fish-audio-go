@@ -3,7 +3,7 @@ module agora-fish-audio-go/server
 go 1.23.0
 
 require (
-	github.com/AgoraIO/agora-agents-go/v2 v2.17.0
+	github.com/AgoraIO/agora-agents-go/v3 v3.0.0
 	github.com/gin-contrib/cors v1.7.6
 	github.com/gin-gonic/gin v1.11.0
 	github.com/joho/godotenv v1.5.1

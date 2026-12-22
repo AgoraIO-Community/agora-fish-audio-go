@@ -30,3 +30,7 @@ Manual browser test on 2026-12-14 against the published SDK, with a real microph
 
 - Agent start, greeting, two-way conversation, caller and agent transcripts, latency metrics and stop: passed.
 - Mute during an utterance: this client uses the same mute code as the Python and Next.js recipes (silence for 1.5 s, then `setEnabled(false)`), which passed there. The Go run itself happened before that change.
+
+## 2026-12-22: moved to SDK v3
+
+The repo now uses `github.com/AgoraIO/agora-agents-go/v3` v3.0.0: each start is an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`, `agora-feature: fish-audio` added by the SDK), turn detection is sent as `pipeline.turn_detection`, and stop-by-ID uses `POST /v1/projects/{appid}/sessions/{id}:stop`. The results above were recorded against SDK v2, which the `v2` branch keeps. `server/agent_test.go` now asserts the v3 requests against a local Platform API stub.

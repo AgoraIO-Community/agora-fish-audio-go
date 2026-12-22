@@ -40,10 +40,10 @@ Agora Cloud Services
 
 ## Shared Flow
 
-1. `GET /api/get_config` returns app ID, token, channel, user UID, and agent UID.
-2. `POST /api/startAgent` creates a Fish Audio Realtime-1 Mini agent session (single `mllm` block, no STT/LLM/TTS stages) scoped to the requesting user. The SDK detects the Fish config (`vendor=openai`, `model=realtime-1-mini`, `url=wss://api.fish.audio/v1/realtime`) and routes the session to the Agora preview endpoint with `agora-feature: fish-audio`.
+1. `GET /api/get_config` returns app ID, a client token (RTC + RTM only), channel, user UID, and agent UID. Channels over 64 bytes and UIDs over 2147483647 return `400`.
+2. `POST /api/startAgent` starts an ephemeral Fish Audio Realtime-1 Mini session (`POST /v1/projects/{appid}/sessions/ephemeral`; `pipeline.mode: realtime` with a single `mllm` block, no STT/LLM/TTS stages) scoped to the requesting user. The prompt and greeting are set on the agent. The SDK detects the Fish config (`vendor=openai`, `model=realtime-1-mini`, `url=wss://api.fish.audio/v1/realtime`), sends the Fish key as a `byok` credential and, because Fish Audio Realtime is an Early Access provider, adds `agora-feature: fish-audio` to the start request. The response's `agent_id` is the v3 session ID.
 3. The agent joins RTC, publishes audio, and emits transcript events over RTM.
-4. `POST /api/stopAgent` stops the in-memory session or falls back to stateless stop by agent ID through `PreviewRequestOptions(PreviewFeatureFishAudio)` (`AgoraClient.StopAgent` is production-only).
+4. `POST /api/stopAgent` stops the in-memory session handle or falls back to a stateless stop by session ID with `client.Sessions.Stop` (`POST /v1/projects/{appid}/sessions/{id}:stop`, no feature header). `404` and `409` `TaskNotRunning` / `TaskConflict` count as already stopped.
 
 ## API Contract
 
@@ -57,7 +57,7 @@ The frontend always calls `/api/*`. `client/next.config.ts` rewrites those paths
 
 ## Authentication
 
-The Go backend uses app credentials mode with the official Agora Agent Server SDK for Go. Combined RTC + RTM tokens are generated from `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE`, and REST auth is handled by the SDK. Fish credentials (`FISH_AUDIO_API_KEY`, `FISH_AUDIO_VOICE_ID`) are read by the Go backend only and sent in the `mllm` block. The SDK (`agora-agents-go/v2` v2.17.0) routes the Fish session to the preview endpoint automatically.
+The Go backend uses app credentials mode with the official Agora Agent Server SDK for Go. Client tokens (RTC + RTM only, from `agentkit.GenerateClientToken`) are generated from `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE`, and REST auth is handled by the SDK. Fish credentials (`FISH_AUDIO_API_KEY`, `FISH_AUDIO_VOICE_ID`) are read by the Go backend only and sent in the `mllm` block (the key as `credential: {mode: byok, fields: {api_key}}`). The SDK (`agora-agents-go/v3` v3.0.0) uses the global host `https://agents.api.agora.io` and adds the `fish-audio` feature header for Fish Audio Realtime automatically.
 
 ## References
 

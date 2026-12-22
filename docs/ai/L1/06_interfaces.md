@@ -8,8 +8,8 @@
 
 | Path           | Method | Request                                                         | Success (200)                                                                                | Errors                                                  |
 | -------------- | ------ | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `/get_config`  | GET    | Query: optional `channel`, optional `uid`                       | `{ "code": 0, "msg": "success", "data": { app_id, token, uid, channel_name, agent_uid } }`   | `400` invalid uid; `500` `service == nil`; `toHTTPError` |
-| `/startAgent`  | POST   | JSON `{ channelName, rtcUid, userUid }` (`startAgentRequest`)   | `{ "code": 0, "msg": "success", "data": { agent_id, channel_name, status } }`                | `400` invalid JSON or validation error; `500` other service errors |
+| `/get_config`  | GET    | Query: optional `channel`, optional `uid`                       | `{ "code": 0, "msg": "success", "data": { app_id, token, uid, channel_name, agent_uid } }`   | `400` invalid uid, uid over 2147483647, or channel over 64 bytes; `500` `service == nil`; `toHTTPError` |
+| `/startAgent`  | POST   | JSON `{ channelName, rtcUid, userUid }` (`startAgentRequest`)   | `{ "code": 0, "msg": "success", "data": { agent_id, channel_name, status } }` (`agent_id` is the v3 session ID) | `400` invalid JSON or validation error (including channel over 64 bytes, UID over 2147483647); `500` other service errors |
 | `/stopAgent`   | POST   | JSON `{ agentId }` (`stopAgentRequest`)                          | `{ "code": 0, "msg": "success" }`                                                            | `400` invalid JSON or validation error; `500` other service errors |
 
 All routes go through `cors.New(...)` with `AllowAllOrigins: true` and methods `GET`/`POST`/`OPTIONS`.
@@ -34,8 +34,8 @@ Error responses use `{ "detail": "..." }`, not the success envelope.
 
 | Scope                | Variable                                  |
 | -------------------- | ----------------------------------------- |
-| Go server (required) | `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`   |
-| Go server (optional) | `PORT`                                    |
+| Go server (required) | `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `FISH_AUDIO_API_KEY`, `FISH_AUDIO_VOICE_ID` |
+| Go server (optional) | `FISH_TURN_DETECTION`, `PORT`             |
 | Next build           | `AGENT_BACKEND_URL`                       |
 | Browser              | `NEXT_PUBLIC_AGENT_UID` (optional override) |
 
@@ -48,49 +48,52 @@ Error responses use `{ "detail": "..." }`, not the success envelope.
 ```json
 {
   "app_id": "string",
-  "token": "string",                // built by agentkit.GenerateConvoAIToken
+  "token": "string",                // built by agentkit.GenerateClientToken (RTC + RTM only)
   "uid": "string",                  // serialized number
   "channel_name": "string",
   "agent_uid": "string"
 }
 ```
 
-Token expiry is `agentkit.ExpiresInHours(1)`. The same token grants RTC and RTM privileges.
+Token expiry is `agentkit.ExpiresInHours(1)`. The same token grants RTC and RTM privileges only; it cannot call the Conversational AI REST API.
 
 ## Agent Payload (Fish Realtime MLLM)
 
-The SDK detects the Fish MLLM config and sends the session to the preview endpoint with `agora-feature: fish-audio`. The Go server does not POST a hand-written JSON payload to Agora — it uses the SDK builder chain in `server/agent.go`:
+Each start is an ephemeral session: `POST /v1/projects/{appid}/sessions/ephemeral`. The SDK detects the Fish MLLM config as the Fish Audio Realtime Early Access provider and adds `agora-feature: fish-audio` to the start request. The Go server does not POST a hand-written JSON payload to Agora — it uses the SDK builder chain in `server/agent.go`:
 
 ```go
-agent := agentkit.NewAgent(
-    /* RTM advanced feature + parameters; prompt and greeting live on the MLLM options */
-    agentkit.WithAdvancedFeatures(&agentkit.AdvancedFeatures{
-        EnableRtm: &enableRTM,
-    }),
-    agentkit.WithParameters(&agentkit.SessionParams{
-        DataChannel:        &dataChannel,        // "rtm"
-        EnableErrorMessage: &enableErrorMessage, // true
-        EnableMetrics:      &enableMetrics,      // true
-    }),
-).
-    WithMllm(vendors.NewFishAudioRealtime(vendors.FishAudioRealtimeOptions{
-        APIKey:          fishAPIKey,   // FISH_AUDIO_API_KEY
-        Voice:           fishVoiceID,  // FISH_AUDIO_VOICE_ID
-        GreetingMessage: greeting,
-        Messages:        []map[string]interface{}{{"role": "system", "content": adaPrompt}},
-        TurnDetection:   turnDetection, // FISH_TURN_DETECTION: server_vad (default) or agora_vad
-    }))
-
-session := agent.CreateSession(agentkit.CreateSessionOptions{
-    Channel:         channelName,
-    AgentUID:        strconv.Itoa(agentUID),
-    RemoteUIDs:      []string{strconv.Itoa(userUID)},
-    EnableStringUID: &enableStringUID,
-    IdleTimeout:     &idleTimeout,
-    ExpiresIn:       expiresIn,
-})
-agentID, err := session.Start(ctx)
+	return agentkit.NewAgent(
+		s.sessionClient,
+		agentkit.WithInstructions(adaPrompt),
+		agentkit.WithGreeting(s.greeting),
+		agentkit.WithRealtimeTurnDetection(s.turnDetection),
+	).WithMllm(vendors.NewFishAudioRealtime(vendors.FishAudioRealtimeOptions{
+		APIKey: s.fishAPIKey,
+		Voice:  s.fishVoiceID,
+	}))
 ```
+
+```go
+	// An ephemeral session runs this configuration once without saving it.
+	session := s.agent().CreateSession(agentkit.CreateSessionOptions{
+		Channel:       channelName,
+		AgentUID:      strconv.Itoa(agentUID),
+		RemoteUIDs:    []string{strconv.Itoa(userUID)},
+		IdleTimeout:   &idleTimeout,
+		MaxDuration:   &maxDuration,
+		AudioScenario: "chorus", // web client → ultra-low-latency chorus profile
+	})
+```
+
+The request body this produces (checked by `server/agent_test.go`):
+
+- `agent.instructions` (Ada prompt) and `agent.greeting.text`.
+- `pipeline.mode: realtime` with a single `mllm` block: `vendor: openai`, `url: wss://api.fish.audio/v1/realtime`, `model: realtime-1-mini`, `credential: {mode: byok, fields: {api_key}}`, `params: {voice, input_audio_transcription: {}}`. No `stt`, `llm` or `tts`.
+- `pipeline.turn_detection: {"type": "server_vad"}` by default, `{"type": "agora_vad"}` with `FISH_TURN_DETECTION=agora`.
+- `lifecycle: {idle_timeout_ms: 30000, max_duration_ms: 3600000}`.
+- `transport: {type: rtc, channel, uid (agent UID), subscribe_uids [user UID], token, audio_scenario: chorus}`.
+
+`session.Start` returns the session ID, which `/startAgent` returns as `agent_id`. `/stopAgent` stops through the in-memory handle, else `client.Sessions.Stop` by ID (`POST /v1/projects/{appid}/sessions/{id}:stop`).
 
 ## RTM Event Shapes (Client-Side)
 

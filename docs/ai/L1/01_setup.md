@@ -8,7 +8,7 @@
 - **Node**: any version the pinned **`pnpm@10.23.0`** supports (root `package.json` `packageManager`).
 - **pnpm** 10.23.0 (enforced by the workspaces config; the root `package.json` is a pnpm workspace).
 - Agora project with App ID + App Certificate and Conversational AI enabled.
-- A Fish Audio API key and a Fish voice ID. Fish Realtime is a preview feature.
+- A Fish Audio API key and a Fish voice ID. Fish Audio Realtime is an Early Access provider (the SDK adds the `agora-feature: fish-audio` header).
 
 ## Install
 
@@ -46,7 +46,7 @@ PORT=8000
 | ------------------------ | ----------- | -------- | --------------------------------------------------------------------- |
 | `AGORA_APP_ID`           | Go (server) | Yes      | Loaded in `newAgentService`.                                          |
 | `AGORA_APP_CERTIFICATE`  | Go (server) | Yes      | Loaded in `newAgentService`; never exposed to the browser.            |
-| `FISH_AUDIO_API_KEY`     | Go (server) | Yes      | Fish MLLM `api_key`; add by hand (the Agora CLI does not write it).   |
+| `FISH_AUDIO_API_KEY`     | Go (server) | Yes      | Fish MLLM `credential.fields.api_key` (`mode: byok`); add by hand (the Agora CLI does not write it). |
 | `FISH_AUDIO_VOICE_ID`    | Go (server) | Yes      | Fish MLLM `params.voice`.                                             |
 | `FISH_TURN_DETECTION`    | Go (server) | No       | `server_vad` (default, Fish's own turn-taking) or `agora` (Agora VAD). |
 | `PORT`                   | Go (server) | No       | Default `8000` (`main.go`).                                            |
@@ -89,7 +89,7 @@ The root `package.json` exposes the same workflows under `pnpm run setup`, `pnpm
 | `make verify-web-api`  | No          | Contract harness with mocked SDK                     |
 | `make verify-web-proxy`| No          | Static fake-server smoke                             |
 | `make verify-local-go` | No          | Boots `cmd/fake-server`, exercises web → proxy → Go  |
-| `make verify-backend`  | No          | `go test ./...`                                      |
+| `make verify-backend`  | No          | `go test ./...` (real SDK against a local Platform API stub) |
 | `make verify-web-build`| No          | `pnpm build`                                         |
 | `make dev`             | Yes (for use) | Often blocked in sandboxes due to port binding     |
 
