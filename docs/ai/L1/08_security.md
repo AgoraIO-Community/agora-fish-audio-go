@@ -15,15 +15,16 @@
 | -------------- | ---------------------------------------------------------------------- |
 | Browser        | `NEXT_PUBLIC_AGENT_UID` (optional)                                     |
 | Next build/run | `AGENT_BACKEND_URL`                                                    |
-| Go server      | `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `PORT`                         |
+| Go server      | `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `FISH_AUDIO_API_KEY`, `FISH_AUDIO_VOICE_ID`, `FISH_TURN_DETECTION`, `PORT` |
 
 Mark `AGORA_APP_CERTIFICATE` as secret in whichever deploy host runs the Go service. The certificate value never appears in `client/`.
 
 ## Token Issuance
 
-- `agentService.generateConfig` calls `agentkit.GenerateConvoAIToken(GenerateConvoAITokenOptions{..., TokenExpire: ExpiresInHours(1)})`.
-- The same token grants RTC and RTM privileges; `uid <= 0` is replaced with a generated UID before minting so RTM can log in with the token subject.
-- Sessions also carry `ExpiresIn: ExpiresInHours(1)` in `CreateSessionOptions`, so an idle session aligns with token expiry.
+- `agentService.generateConfig` calls `agentkit.GenerateClientToken(GenerateClientTokenOptions{..., TokenExpire: expiry})` with `expiry` from `agentkit.ExpiresInHours(1)`.
+- The same token grants RTC and RTM privileges only; it cannot call the Conversational AI REST API. `uid <= 0` is replaced with a generated UID before minting so RTM can log in with the token subject.
+- Sessions carry `MaxDuration: 3600` (seconds) in `CreateSessionOptions` (`lifecycle.max_duration_ms: 3600000`), so a session stops after one hour, in line with token expiry. `IdleTimeout: 30` stops an idle session after 30 seconds.
+- The Fish key is sent only from the Go server, in `mllm.credential: {mode: byok, fields: {api_key}}`.
 
 ## Token Renewal
 
@@ -58,7 +59,8 @@ If you need real auth, add a middleware step in `server/main.go` that validates 
 
 - `parseOptionalInt`, `toHTTPError`, and `isValidationError` (in `server/main.go`) translate missing/invalid fields into `400` responses with explicit messages.
 - `startAgentRequest` and `stopAgentRequest` are bound with Gin's `ShouldBindJSON`, so malformed JSON yields `400` automatically.
-- Validation paths are covered by `server/main_test.go`.
+- `generateConfig` and `start` reject channels over 64 bytes and UIDs over 2147483647 with `400`.
+- Validation paths are covered by `server/main_test.go` and `server/agent_test.go`.
 
 ## Secret Handling Rules
 

@@ -25,11 +25,11 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - Backend: Go + Gin in `server`
 - Web API facade: Next rewrites in `client/next.config.ts`
 - Auth: Token007 generated from `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE`
-- Default agent config: Fish Audio Realtime-1 Mini MLLM via `vendors.NewFishAudioRealtime` (sends `vendor: openai` underneath; no STT/LLM/TTS stages); the SDK routes it to the preview endpoint (`agora-feature: fish-audio`)
+- Default agent config: Fish Audio Realtime-1 Mini MLLM via `vendors.NewFishAudioRealtime` (sends `vendor: openai` underneath; `pipeline.mode: realtime` with a single `mllm` block, no STT/LLM/TTS stages); prompt and greeting are set on the agent with `agentkit.WithInstructions` / `agentkit.WithGreeting`. Each start is an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`); Fish Audio Realtime is an Early Access provider, so the SDK adds `agora-feature: fish-audio` to the start request
 - Requires `FISH_AUDIO_API_KEY` and `FISH_AUDIO_VOICE_ID` in `server/.env`
-- SDK: `github.com/AgoraIO/agora-agents-go/v2` v2.17.0 (pinned in `server/go.mod`)
-- Optional `FISH_TURN_DETECTION`: `server_vad` (default) or `agora`
-- Stop-by-ID fallback must use `PreviewRequestOptions`; `AgoraClient.StopAgent` is production-only
+- SDK: `github.com/AgoraIO/agora-agents-go/v3` v3.0.0 (pinned in `server/go.mod`; global host `https://agents.api.agora.io`, no `Area`); the SDK v2 version lives on the `v2` branch
+- Optional `FISH_TURN_DETECTION`: `server_vad` (default) or `agora`, sent as `pipeline.turn_detection: {"type": ...}` via `agentkit.WithRealtimeTurnDetection`
+- `/startAgent` returns the v3 session ID as `agent_id`. Stop uses the in-memory session handle first, else `client.Sessions.Stop` by session ID (`POST /v1/projects/{appid}/sessions/{id}:stop`, no feature header); `404` and `409` `TaskNotRunning` / `TaskConflict` count as already stopped
 
 ## Supported Modes
 
@@ -70,7 +70,7 @@ The sections below (Start Here, Patterns, Anti-Patterns, etc.) remain the canoni
 - Keep RTC client creation StrictMode-safe.
 - Keep transcript speaker mapping based on actual UIDs, not heuristics.
 - Mute sends silence before releasing the mic: `setVolume(0)`, then `setEnabled(false)` after `MUTE_RELEASE_DELAY_MS` (1.5 s). Never stop or unpublish the track immediately, or `server_vad` never ends the user's turn.
-- Keep the Fish Realtime MLLM URL and model unchanged unless you intentionally leave the preview route.
+- Keep the Fish Realtime MLLM URL and model on the SDK defaults. The SDK detects Fish Audio Realtime as an Early Access provider and adds the `agora-feature: fish-audio` header itself; do not add headers by hand or try to save the agent as a reusable agent (Early Access providers run as ephemeral sessions only).
 
 ## Working Rules
 

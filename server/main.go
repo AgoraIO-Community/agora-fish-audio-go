@@ -165,7 +165,12 @@ func isValidationError(message string) bool {
 	case "channel_name is required and cannot be empty",
 		"agent_uid is required and cannot be empty",
 		"user_uid is required and cannot be empty",
-		"agent_id is required and cannot be empty":
+		"agent_id is required and cannot be empty",
+		errChannelTooLong,
+		errUIDTooLarge,
+		errChannelNameTooLong,
+		errAgentUIDTooLarge,
+		errUserUIDTooLarge:
 		return true
 	default:
 		return false

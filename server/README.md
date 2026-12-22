@@ -1,6 +1,6 @@
 # Agora Agent Service
 
-Gin-based Agora Conversational AI backend using the official Go SDK: `github.com/AgoraIO/agora-agents-go/v2`.
+Gin-based Agora Conversational AI backend using the official Go SDK: `github.com/AgoraIO/agora-agents-go/v3`.
 
 ## Quick Start
 
@@ -96,13 +96,13 @@ agora quickstart env write .
 - `POST /startAgent`
 - `POST /stopAgent`
 
-`/get_config` returns a one-hour combined RTC + RTM token. `/startAgent` launches a single-MLLM agent on Fish Audio Realtime-1 Mini (`vendors.NewFishAudioRealtime`, which sends `vendor: openai` underneath and defaults to URL `wss://api.fish.audio/v1/realtime`, model `realtime-1-mini`, with caller transcripts on by default (the SDK sends an empty `input_audio_transcription` object, which Fish requires for them; Fish uses its own transcription model and sends one transcript per completed turn); voice from `FISH_AUDIO_VOICE_ID`). The SDK routes it to the preview endpoint with `agora-feature: fish-audio`. `/stopAgent` uses the live session when known, otherwise `Agents.Stop` with `PreviewRequestOptions(PreviewFeatureFishAudio)`.
+`/get_config` returns a one-hour client token (`agentkit.GenerateClientToken`, RTC + RTM only; it cannot call the REST API). Channels over 64 bytes and UIDs over 2147483647 return `400`. `/startAgent` starts an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`) with a single-MLLM realtime pipeline on Fish Audio Realtime-1 Mini (`vendors.NewFishAudioRealtime`, which sends `vendor: openai` underneath and defaults to URL `wss://api.fish.audio/v1/realtime`, model `realtime-1-mini`, with caller transcripts on by default (the SDK sends an empty `input_audio_transcription` object, which Fish requires for them; Fish uses its own transcription model and sends one transcript per completed turn); voice from `FISH_AUDIO_VOICE_ID`). The prompt and greeting are set on the agent. Fish Audio Realtime is an Early Access provider, so the SDK adds `agora-feature: fish-audio` to the start request. The returned `agent_id` is the v3 session ID. `/stopAgent` uses the live session handle when known, otherwise `client.Sessions.Stop` by session ID (`POST /v1/projects/{appid}/sessions/{id}:stop`); `404` and `409` `TaskNotRunning` / `TaskConflict` count as already stopped.
 
-Required env: `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `FISH_AUDIO_API_KEY`, `FISH_AUDIO_VOICE_ID` (see `.env.example`). The SDK (`github.com/AgoraIO/agora-agents-go/v2` v2.17.0) includes the Fish preview routing.
+Required env: `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `FISH_AUDIO_API_KEY`, `FISH_AUDIO_VOICE_ID` (see `.env.example`). The SDK is `github.com/AgoraIO/agora-agents-go/v3` v3.0.0, which uses the global host `https://agents.api.agora.io`.
 
 ### Turn detection (VAD)
 
-Fish's own turn detection is the default: unset or empty `FISH_TURN_DETECTION` (and `server_vad`) sends `mllm.turn_detection: {"mode":"server_vad"}`, so Fish decides turns itself. Set `FISH_TURN_DETECTION=agora` in `server/.env` to send `{"mode":"agora_vad"}` (Agora VAD) instead. Any other value fails at startup. Fish's realtime API ignores `threshold`, `silence_duration_ms` and `prefix_padding_ms` (it applies only `eagerness`, `create_response`, `interrupt_response`), so no `server_vad_config` is sent. The server logs one line per agent start, for example `turn_detection: server_vad {}`. Restart the server after changing the value.
+Fish's own turn detection is the default: unset or empty `FISH_TURN_DETECTION` (and `server_vad`) sends `pipeline.turn_detection: {"type":"server_vad"}`, so Fish decides turns itself. Set `FISH_TURN_DETECTION=agora` in `server/.env` to send `{"type":"agora_vad"}` (Agora VAD) instead. Any other value fails at startup. Fish's realtime API ignores `threshold`, `silence_duration_ms` and `prefix_padding_ms` (it applies only `eagerness`, `create_response`, `interrupt_response`), so no other turn detection settings are sent. The server logs one line per agent start, for example `turn_detection: server_vad {}`. Restart the server after changing the value.
 
 Manual checks:
 

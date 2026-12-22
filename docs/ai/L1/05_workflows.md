@@ -19,13 +19,13 @@
 
 Edit `server/agent.go`:
 
-- **Prompt:** modify the `adaPrompt` constant.
-- **Greeting:** change `defaultGreeting` in `server/agent.go`.
+- **Prompt:** modify the `adaPrompt` constant (sent as `agent.instructions` via `agentkit.WithInstructions`).
+- **Greeting:** change `defaultGreeting` in `server/agent.go` (sent via `agentkit.WithGreeting`).
 - **Voice:** set `FISH_AUDIO_VOICE_ID` in `server/.env` (sent as `mllm.params.voice`).
-- **MLLM:** change `vendors.NewFishAudioRealtime(...)` options (it sends `vendor: openai` underneath). The SDK defaults URL (`wss://api.fish.audio/v1/realtime`), model (`realtime-1-mini`); caller transcripts are on by default (the SDK sends an empty `input_audio_transcription` object, Fish uses its own model, one transcript per completed turn); do not override URL or model or preview routing is lost.
-- **Stop path:** the by-ID fallback is `previewStopper` (`PreviewRequestOptions`), not `AgoraClient.StopAgent`.
-- **Agent parameters:** edit `agentkit.WithParameters(...)` / `WithAdvancedFeatures(...)` for server-side RTM data channel, error messages, and metrics.
-- **Session:** edit `agentkit.CreateSessionOptions{...}` fields like `IdleTimeout`, `ExpiresIn`, and `EnableStringUID`.
+- **MLLM:** change `vendors.NewFishAudioRealtime(...)` options (it sends `vendor: openai` underneath). The SDK defaults URL (`wss://api.fish.audio/v1/realtime`), model (`realtime-1-mini`); caller transcripts are on by default (the SDK sends an empty `input_audio_transcription` object, Fish uses its own model, one transcript per completed turn). Keep the URL and model on the SDK defaults: the SDK detects Fish Audio Realtime as an Early Access provider and adds `agora-feature: fish-audio` to the start request.
+- **Turn detection:** set `FISH_TURN_DETECTION` (`server_vad` default, or `agora`); `turnDetectionFromEnv` maps it to `agentkit.WithRealtimeTurnDetection`, sent as `pipeline.turn_detection: {"type": ...}`.
+- **Stop path:** the by-ID fallback is `v3SessionStopper`, which calls `client.Sessions.Stop` (`POST /v1/projects/{appid}/sessions/{id}:stop`, no feature header). `sessionAlreadyStopped` treats `404` and `409` `TaskNotRunning` / `TaskConflict` as success.
+- **Session:** edit `agentkit.CreateSessionOptions{...}` fields like `IdleTimeout` (seconds, sent as `lifecycle.idle_timeout_ms`), `MaxDuration` (seconds, sent as `lifecycle.max_duration_ms`), and `AudioScenario` (`transport.audio_scenario`).
 
 After editing, run `make fmt` and `make verify-backend`.
 
@@ -40,7 +40,7 @@ After editing, run `make fmt` and `make verify-backend`.
 ```bash
 make doctor              # quick gate
 make doctor-local        # adds Go + env checks
-make verify-backend      # go test ./...
+make verify-backend      # go test ./... (real SDK against a local Platform API stub)
 make verify-web-api      # contract harness on the rewrite shape
 make verify-web-proxy    # fake-server smoke through Next rewrites
 make verify-local-go     # builds cmd/fake-server, runs full local stack
@@ -62,7 +62,7 @@ make dev
 
 ## Token Renewal
 
-The browser receives `token-privilege-will-expire` from RTC and calls `getConfig()` twice — once with the RTC `client.uid`, once with the stored `agoraData.uid`. The Go backend re-issues RTM-capable RTC tokens via `agentkit.GenerateConvoAIToken`. If a request passes `uid=0`, the backend generates a non-zero UID because Agora RTC treats `0` as auto-assign but RTM token subjects cannot use `0`.
+The browser receives `token-privilege-will-expire` from RTC and calls `getConfig()` twice — once with the RTC `client.uid`, once with the stored `agoraData.uid`. The Go backend re-issues RTC + RTM client tokens via `agentkit.GenerateClientToken`. If a request passes `uid=0`, the backend generates a non-zero UID because Agora RTC treats `0` as auto-assign but RTM token subjects cannot use `0`.
 
 ## Update Module Guides After Behavior Changes
 

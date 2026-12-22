@@ -58,8 +58,9 @@ server/                   # Go (Gin) backend
   go.mod                  # module agora-fish-audio-go/server, go 1.23.0
   go.sum
   main.go                 # newRouter(), CORS, env loading, route registration
-  agent.go                # agentService, generateConfig, start, stop, helpers
+  agent.go                # agentService, generateConfig, agent(), start, stop, v3SessionStopper
   main_test.go            # Go unit tests covering routes + agentService
+  agent_test.go           # Real SDK against a local Platform API stub; asserts the v3 wire requests
   cmd/fake-server/
     main.go               # Fake /get_config/startAgent/stopAgent for smoke tests
   .env.example            # AGORA_APP_ID, AGORA_APP_CERTIFICATE, PORT
@@ -83,6 +84,7 @@ server/                   # Go (Gin) backend
 | `server/agent.go`                                   | `agentService` (real SDK calls), config + lifecycle.                     |
 | `server/cmd/fake-server/main.go`                    | In-process stand-in for the real backend during verification.            |
 | `server/main_test.go`                               | `go test ./...` coverage for routes + helpers.                           |
+| `server/agent_test.go`                              | Runs the real SDK against an `httptest` Platform API stub (`AGORA_AGENTS_V3_BASE_URL`) and asserts the v3 start and `:stop` requests. |
 
 ## Module Boundaries
 

@@ -2,7 +2,9 @@
 
 A voice agent on [Fish Audio](https://fish.audio) Realtime-1 Mini, a speech-to-speech model, built with the [Agora Go Agent SDK](https://github.com/AgoraIO/agora-agents-go). A Next.js voice client talks to a Go Gin backend that issues Agora tokens and starts the agent with `vendors.NewFishAudioRealtime`. The client shows live transcripts, agent state and latency metrics over RTM.
 
-Fish Realtime is a preview feature. The SDK routes the whole session to the preview endpoint for you, so no extra code or headers are needed.
+It uses Agora Agents SDK v3 (`github.com/AgoraIO/agora-agents-go/v3`). Each start runs an ephemeral session (`POST /v1/projects/{appid}/sessions/ephemeral`) on the global host, `https://agents.api.agora.io`. Fish Audio Realtime is an Early Access provider: the SDK detects it and adds the `agora-feature: fish-audio` header to the start request, so no extra code or headers are needed. Early Access providers run as ephemeral sessions only; the SDK rejects saving them as reusable agents.
+
+The SDK v2 version of this recipe is kept on the [`v2`](https://github.com/AgoraIO-Community/agora-fish-audio-go/tree/v2) branch.
 
 ## Prerequisites
 
@@ -64,11 +66,11 @@ The client needs `AGENT_BACKEND_URL` so Next rewrites `/api/*` to the Go backend
 
 ## How it works
 
-1. The browser calls `/api/get_config`. Next rewrites it to Go, which returns the app ID, channel, user UID, agent UID and a combined RTC + RTM token.
+1. The browser calls `/api/get_config`. Next rewrites it to Go, which returns the app ID, channel, user UID, agent UID and a client token from `agentkit.GenerateClientToken` (RTC + RTM only; it cannot call the REST API). Channels over 64 bytes and UIDs over 2147483647 are rejected with `400`.
 2. The browser joins RTC, logs in to RTM and publishes the microphone.
-3. The browser calls `/api/startAgent`. The backend builds the agent with `vendors.NewFishAudioRealtime` and starts a session. There is no separate STT, LLM or TTS stage.
-4. Transcripts, agent state, metrics and errors reach the browser over RTM.
-5. `/api/stopAgent` ends the session. If the in-memory session is gone, for example after a restart, the backend stops the agent by ID with the preview request options.
+3. The browser calls `/api/startAgent`. The backend builds the agent with `vendors.NewFishAudioRealtime`, sets the prompt and greeting on the agent (`agentkit.WithInstructions`, `agentkit.WithGreeting`) and starts an ephemeral session. The pipeline is `realtime` with a single `mllm` block, and the Fish key is sent as a `byok` credential. There is no separate STT, LLM or TTS stage. The response's `agent_id` is the v3 session ID.
+4. Transcripts and agent state reach the browser over RTM.
+5. `/api/stopAgent` ends the session through the in-memory session handle. If the handle is gone, for example after a restart, the backend stops the session by ID with `client.Sessions.Stop` (`POST /v1/projects/{appid}/sessions/{id}:stop`). A session that is already gone or stopping (`404`, or `409` `TaskNotRunning` / `TaskConflict`) counts as stopped.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the request flow and [docs/ai/RECIPE.md](./docs/ai/RECIPE.md) for a guide to adding a Fish Audio Realtime agent to your own Go app.
 
@@ -95,7 +97,7 @@ Deploy `client/` and `server/` separately. Set `AGENT_BACKEND_URL` in the Next.j
 
 - **`make doctor-local` fails:** confirm Go 1.23+ and non-empty values for all four required variables in `server/.env`.
 - **Frontend cannot reach the backend:** confirm the Go service is running and `AGENT_BACKEND_URL` points to it.
-- **Agent does not join:** confirm Conversational AI is enabled on the project and the Fish key and voice ID are valid. A `503` on join usually means the preview route was dropped; do not change the Fish URL or model.
+- **Agent does not join:** confirm Conversational AI is enabled on the project and the Fish key and voice ID are valid. A `400` or `403` on start usually means the project is not entitled to the `fish-audio` Early Access feature that Fish Audio Realtime needs.
 - **Still stuck:** run `agora project doctor --deep`.
 
 ## License

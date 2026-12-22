@@ -6,7 +6,7 @@
 
 | Layer                   | Script / Tool                              | Make target          | What it asserts                                          |
 | ----------------------- | ------------------------------------------ | -------------------- | -------------------------------------------------------- |
-| Go unit tests           | `go test ./...`                            | `make verify-backend`| Handlers, validation, helpers in `server/`               |
+| Go unit tests           | `go test ./...`                            | `make verify-backend`| Handlers, validation, helpers, Fish v3 start body and `:stop` calls in `server/` |
 | Web → Rewrite contract  | `client/scripts/verify-api-contracts.ts`   | `make verify-web-api`| No `app/api` routes; `/api/*` rewrites are correct        |
 | Web → rewrite stub      | `client/scripts/verify-local-proxy.ts`     | `make verify-web-proxy` | Imports `next.config.ts`, resolves rewrites, fetches an in-process stub directly |
 | Web → real Go binary    | `client/scripts/verify-local-go.ts`        | `make verify-local-go`  | Builds `cmd/fake-server`, drives the full local stack |
@@ -68,6 +68,8 @@ This is the closest CI gets to a full integration test. It runs `go build` only 
 - `generateConfig` — random UID generation (never `"0"`), echoes channel.
 - `start` / `stop` — validation cases (empty `channelName`, missing `agentId`).
 - `newRouter` — wires the three routes and rejects malformed inputs.
+
+`server/agent_test.go` runs the real SDK against a local Platform API stub (`httptest` via `AGORA_AGENTS_V3_BASE_URL`). It covers the Fish env requirement, the ephemeral start request (path, `agora-feature: fish-audio` header, body, no v2 fields), `pipeline.turn_detection` for each `FISH_TURN_DETECTION` value, the `:stop` calls (handle, by ID, already stopped), `sessionAlreadyStopped`, and the 64-byte channel and 2147483647 UID limits.
 
 Add tests for any new helper or handler in the same commit; failure to do so will not break CI (`go test` only runs what is there) but will leak regressions.
 
